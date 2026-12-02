@@ -1,7 +1,7 @@
 export const HELP_CONTENT: { [key: string]: { title: string, content: string } } = {
   uvt: {
     title: "Valor UVT 2026",
-    content: "La Unidad de Valor Tributario (UVT) es la medida que permite estandarizar los valores de los impuestos en Colombia. Para el año 2026, se utiliza para calcular los límites de deducciones y los rangos de la Retención en la Fuente."
+    content: "La Unidad de Valor Tributario (UVT) estandariza los valores tributarios en Colombia. Para 2026 es de $52.374 y se usa para los rangos de la Retención en la Fuente y los topes de deducciones."
   },
   cutoff: {
     title: "Día de Corte",
@@ -29,7 +29,7 @@ export const HELP_CONTENT: { [key: string]: { title: string, content: string } }
   },
   avgBilling: {
     title: "Promedio Facturado y Cortes",
-    content: "• Primas: Se calculan sobre el promedio del semestre actual (Ene-Jun o Jul-Dic). El promedio se reinicia automáticamente al cambiar de semestre.\n• Vacaciones: Se calculan sobre el promedio de los últimos 12 meses (o desde el último reinicio). Si ya recibiste tus vacaciones, usa el botón 'Reiniciar Ciclo' para comenzar un nuevo cálculo desde cero."
+    content: "• Primas (Art. 306 CST): Se calculan cada semestre (Ene-Jun y Jul-Dic) únicamente con lo reportado en esos 6 meses: cada mes causa el 8,33% (bruto / 12) y el acumulado semestral equivale a la suma reportada del semestre / 12 (es decir, promedio de los 6 meses × 0,5 al completar el semestre).\n• Vacaciones: Se calculan sobre el promedio de los últimos 12 meses (o desde el último reinicio). Si ya recibiste tus vacaciones, usa el botón 'Reiniciar Ciclo' para comenzar un nuevo cálculo desde cero."
   },
   ibcMinimo: {
     title: "Aportar sobre el Mínimo",
@@ -37,6 +37,6 @@ export const HELP_CONTENT: { [key: string]: { title: string, content: string } }
   },
   retefuente: {
     title: "Retención en la Fuente (Art. 383)",
-    content: "Impuesto anticipado sobre la renta. Por defecto se calcula mediante la tabla progresiva de la DIAN (Art. 383 E.T.), aplicando la depuración de deducciones (dependientes, salud, vivienda) y la renta exenta del 25%. Puedes fijar un porcentaje manual si así lo prefieres para tu planeación financiera."
+    content: "Se calcula con el procedimiento 1 de la DIAN:\n1. Bruto del mes.\n2. Se restan salud, pensión y fondo de solidaridad.\n3. Se resta el 25% como renta exenta.\n4. El resultado se pasa a UVT ($52.374).\n5. Se aplica la tabla: menos de 95 UVT no paga; desde ahí 19%, 28%, 33%, 35%, 37% y 39% sobre el exceso de cada rango.\n6. Se redondea a miles, igual que el desprendible.\nEn la práctica, empieza a aparecer con ingresos brutos mayores a ~$7,3 millones mensuales. También puedes fijar un porcentaje manual."
   }
 };

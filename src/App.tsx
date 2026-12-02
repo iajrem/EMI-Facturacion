@@ -369,7 +369,7 @@ const DEFAULT_RATES: Rates = {
     holidayNight: 24356,    // 10825 * 2.25
   },
   payroll: {
-    uvtValue: 49794,
+    uvtValue: 52374,
     dependents: false,
     prepagada: 0,
     pensionVoluntaria: 0,
@@ -471,7 +471,10 @@ const normalizeRates = (rates: any): Rates => {
     patient,
     payroll: { 
       ...DEFAULT_RATES.payroll, 
-      ...(rates?.payroll || {}) 
+      ...(rates?.payroll || {}),
+      uvtValue: (!rates?.payroll?.uvtValue || rates?.payroll?.uvtValue === 49794)
+        ? 52374
+        : rates.payroll.uvtValue,
     }
   };
 };
@@ -965,9 +968,9 @@ const calculatePeriodTotals = (
   
   const totalDeductionsAndExemptions = totalDeductionsBeforeExempt + exempt25;
   
-  // 3. Limitación del 40% (Art 336)
-  // La suma de deducciones y rentas exentas no puede superar el 40% del ingreso neto
-  const cap40Percent = netIncome * 0.40;
+  // 3. Limitación del 40% (Art 336 E.T.)
+  // La suma de deducciones y rentas exentas no puede superar el 40% del ingreso neto, con tope de 1.340 UVT anuales
+  const cap40Percent = Math.min(netIncome * 0.40, (1340 * uvtValue) / 12);
   const finalDeductionsAndExemptions = Math.min(totalDeductionsAndExemptions, cap40Percent);
   
   const baseGravableFinal = Math.max(0, netIncome - finalDeductionsAndExemptions);
@@ -977,7 +980,7 @@ const calculatePeriodTotals = (
   if (normRates.payroll.useManualRetefuente) {
     retefuente = gross * (normRates.payroll.manualRetefuentePct / 100);
   } else {
-    // Tabla Retefuente Art. 383
+    // Tabla Retefuente Art. 383 (Procedimiento 1 DIAN)
     if (baseUVT <= 95) {
       retefuente = 0;
     } else if (baseUVT <= 150) {
@@ -993,6 +996,8 @@ const calculatePeriodTotals = (
     } else {
       retefuente = ((baseUVT - 2300) * 0.39 + 770) * uvtValue;
     }
+    // Redondeo a miles, igual que el desprendible de nómina
+    retefuente = Math.round(retefuente / 1000) * 1000;
   }
 
   // --- Proportional Calculations based on Period History ---
@@ -1007,27 +1012,44 @@ const calculatePeriodTotals = (
   });
   const sortedOthers = [...otherPeriods].sort((a, b) => b.endDate.localeCompare(a.endDate));
   
-  // Average 6 Months (Semester Reset for Primas) - Excluding current month as requested
+  // Prima de Servicios (Art. 306 CST): Semestres Ene-Jun y Jul-Dic, con base en lo reportado en esos 6 meses
+  const refPeriodEndDate = currentPeriod?.endDate || new Date().toISOString().split('T')[0];
+  const refYear = Number(refPeriodEndDate.slice(0, 4));
+  const refMonth = Number(refPeriodEndDate.slice(5, 7));
+  const isFirstSemester = refMonth <= 6;
+
   const primaResetDate = normRates.payroll.primaLastResetDate;
   const primaOthers = sortedOthers.filter(p => {
+    if (primaResetDate && (p.endDate || '') < primaResetDate) return false;
+    const pYear = Number((p.endDate || '').slice(0, 4));
+    const pMonth = Number((p.endDate || '').slice(5, 7));
+    if (!pYear || !pMonth) return false;
+    return pYear === refYear && (isFirstSemester ? pMonth <= 6 : pMonth >= 7);
+  });
+  const semesterPastGross = primaOthers.reduce((sum, p) => sum + (p.totalGross || 0), 0);
+  const currentPeriodCountsInPrima = Boolean(selectedPeriodId) && (!primaResetDate || (currentPeriod?.endDate || '') >= primaResetDate);
+  const semesterPeriodsCount = primaOthers.length + (currentPeriodCountsInPrima ? 1 : 0);
+  const semesterTotalGross = semesterPastGross + (currentPeriodCountsInPrima ? gross : 0);
+
+  const avg6Prima = semesterPeriodsCount > 0
+    ? semesterTotalGross / semesterPeriodsCount
+    : (normRates.payroll.avgBilling6Months || 0);
+
+  // Average for Cesantías proportional calculation (includes current)
+  const cesantiasOthers = sortedOthers.filter(p => {
     if (!primaResetDate) return true;
     return p.startDate >= primaResetDate;
-  });
-  const last6OthersPrima = primaOthers.slice(0, 6);
-  const count6Prima = last6OthersPrima.length;
-  const total6Prima = last6OthersPrima.reduce((sum, p) => sum + (p.totalGross || 0), 0);
-  const avg6PrimaFromHistory = count6Prima > 0 ? total6Prima / count6Prima : 0;
-  // Use config as fallback if history is empty
-  const avg6Prima = avg6PrimaFromHistory > 0 ? avg6PrimaFromHistory : (normRates.payroll.avgBilling6Months || 0);
-  
-  // Average for proportional calculation (includes current)
-  const count6Proportional = last6OthersPrima.slice(0, 5).length + (selectedPeriodId ? 1 : 0);
-  const total6Proportional = last6OthersPrima.slice(0, 5).reduce((sum, p) => sum + (p.totalGross || 0), 0) + (selectedPeriodId ? gross : 0);
+  }).slice(0, 5);
+  const count6Proportional = cesantiasOthers.length + (selectedPeriodId ? 1 : 0);
+  const total6Proportional = cesantiasOthers.reduce((sum, p) => sum + (p.totalGross || 0), 0) + (selectedPeriodId ? gross : 0);
   const avg6ProportionalFromHistory = count6Proportional > 0 ? total6Proportional / count6Proportional : 0;
   const avg6Proportional = avg6ProportionalFromHistory > 0 ? avg6ProportionalFromHistory : (normRates.payroll.avgBilling6Months || 0);
-  
-  const primaProporcional = avg6Proportional / 12;
-  const primaSemestral = avg6Prima * 0.5; // Final total for 6 months
+
+  // Prima proporcional mensual = 1/12 (8,33%) de lo reportado en este mes; acumulado semestral = suma reportada en el semestre / 12
+  const primaProporcional = selectedPeriodId ? (gross / 12) : ((normRates.payroll.avgBilling6Months || 0) / 12);
+  const primaSemestral = semesterTotalGross > 0
+    ? (semesterTotalGross / 12)
+    : ((normRates.payroll.avgBilling6Months || 0) * 0.5);
   const cesantiasProporcional = avg6Proportional / 12;
   const interesesCesantias = cesantiasProporcional * 0.12;
 
@@ -1130,6 +1152,7 @@ const calculatePeriodTotals = (
     avg6Prima,
     avg12,
     retefuenteBreakdown: {
+      uvtValue,
       netIncome,
       dedDependents,
       dedPrepagada,
@@ -1210,7 +1233,7 @@ function MainApp() {
   // 1. Version Checking & Cache Busting
   useEffect(() => {
     // Definimos una versión única para este despliegue
-    const BUILD_ID = "v_20260501_0012";
+    const BUILD_ID = "v_20260601_0003";
     const storedVersion = localStorage.getItem('app_deployment_id');
 
     if (storedVersion && storedVersion !== BUILD_ID) {
@@ -1291,6 +1314,12 @@ function MainApp() {
           
           if (!updatedRates.payroll.nightShiftStart) {
             updatedRates.payroll.nightShiftStart = 19;
+            changed = true;
+          }
+
+          // Migration: Update 2025 UVT (49794) or missing UVT to 2026 UVT (52374)
+          if (!updatedRates.payroll.uvtValue || updatedRates.payroll.uvtValue === 49794) {
+            updatedRates.payroll.uvtValue = 52374;
             changed = true;
           }
 
@@ -3070,8 +3099,9 @@ function MainApp() {
     rows.push(['Prima Proporcional', results.definitive.primaProporcional]);
     rows.push(['Vacaciones Proporcionales', results.definitive.vacacionesProporcional]);
     rows.push(['Total Patrimonial', results.definitive.totalPatrimonial]);
-    rows.push(['Deducciones Legales', results.definitive.legalDeductions]);
-    rows.push(['Deducciones Adicionales', results.definitive.additionalDeductions]);
+    rows.push(['Deducciones Legales (SS)', results.definitive.legalDeductions]);
+    rows.push(['Retención en la Fuente', results.definitive.taxBreakdown.retefuente]);
+    rows.push(['Descuentos Fijos / Adicionales', results.definitive.additionalDeductions]);
     rows.push(['Neto a Pagar (Caja)', results.definitive.netCash]);
 
     const csvContent = [
@@ -4611,7 +4641,7 @@ function MainApp() {
                         <span>
                           {rates.payroll.primaLastResetDate 
                             ? `Entregado el: ${rates.payroll.primaLastResetDate}` 
-                            : "Cálculo promedio (últimos 6 meses)"}
+                            : "Acumulado semestre vigente (Ene-Jun / Jul-Dic)"}
                         </span>
                         {rates.payroll.primaLastResetDate && (
                           <button
@@ -6025,7 +6055,7 @@ function MainApp() {
                           </div>
                           {results.all.taxBreakdown.fsp > 0 && (
                             <div className="flex justify-between text-[10px]">
-                              <span className="text-slate-500">F. Solidaridad Pens.:</span>
+                              <span className="text-slate-500">Fondo de Solidaridad:</span>
                               <span className="font-bold text-rose-700">{formatCurrency(results.all.taxBreakdown.fsp)}</span>
                             </div>
                           )}
@@ -6050,32 +6080,64 @@ function MainApp() {
                           </div>
                           {results.all.taxBreakdown.additionalDeductions > 0 && (
                             <div className="flex justify-between text-[10px] pt-1 border-t border-rose-100/50">
-                              <span className="text-slate-500">Otras Deducciones:</span>
+                              <span className="text-slate-500">Descuentos Fijos / Otras:</span>
                               <span className="font-bold text-rose-700">{formatCurrency(results.all.taxBreakdown.additionalDeductions)}</span>
                             </div>
                           )}
                         </div>
 
                         <div className="space-y-2 bg-white/50 p-3 rounded-2xl border border-rose-100/50">
-                          <p className="text-[9px] font-black text-indigo-500 uppercase tracking-widest">Detalle Rete-Fuente</p>
+                          <div className="flex items-center justify-between">
+                            <p className="text-[9px] font-black text-indigo-500 uppercase tracking-widest">Procedimiento 1 DIAN (Art. 383)</p>
+                            <span className="text-[8px] font-bold text-slate-400">UVT: {formatCurrency(results.all.retefuenteBreakdown.uvtValue)}</span>
+                          </div>
                           <div className="flex justify-between text-[10px]">
-                            <span className="text-slate-500">Ingreso Neto Gravable:</span>
+                            <span className="text-slate-500">Neto tras Seguridad Social:</span>
                             <span className="font-bold text-slate-700">{formatCurrency(results.all.retefuenteBreakdown.netIncome)}</span>
                           </div>
+                          {results.all.retefuenteBreakdown.dedDependents > 0 && (
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-emerald-600">Dependientes (10%):</span>
+                              <span className="font-bold text-emerald-700">-{formatCurrency(results.all.retefuenteBreakdown.dedDependents)}</span>
+                            </div>
+                          )}
                           {results.all.retefuenteBreakdown.dedPrepagada > 0 && (
                             <div className="flex justify-between text-[10px]">
                               <span className="text-emerald-600">Medicina Prepagada:</span>
                               <span className="font-bold text-emerald-700">-{formatCurrency(results.all.retefuenteBreakdown.dedPrepagada)}</span>
                             </div>
                           )}
+                          {results.all.retefuenteBreakdown.dedInteresesVivienda > 0 && (
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-emerald-600">Intereses Vivienda:</span>
+                              <span className="font-bold text-emerald-700">-{formatCurrency(results.all.retefuenteBreakdown.dedInteresesVivienda)}</span>
+                            </div>
+                          )}
+                          {results.all.retefuenteBreakdown.dedPensionVol > 0 && (
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-emerald-600">Pensión Voluntaria / AFC:</span>
+                              <span className="font-bold text-emerald-700">-{formatCurrency(results.all.retefuenteBreakdown.dedPensionVol)}</span>
+                            </div>
+                          )}
                           <div className="flex justify-between text-[10px]">
-                            <span className="text-slate-500">Exento 25% Ley:</span>
+                            <span className="text-slate-500">Renta Exenta 25%:</span>
                             <span className="font-bold text-slate-700">-{formatCurrency(results.all.retefuenteBreakdown.exempt25)}</span>
                           </div>
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-slate-500">Base Gravable:</span>
+                            <span className="font-bold text-slate-700">{formatCurrency(results.all.retefuenteBreakdown.baseGravableFinal)}</span>
+                          </div>
                           <div className="flex justify-between text-[10px] pt-1 border-t border-indigo-100/50">
-                            <span className="text-indigo-600 font-bold uppercase text-[8px]">Base en UVT:</span>
+                            <span className="text-indigo-600 font-bold uppercase text-[8px]">Base en UVT (Tope 95 UVT):</span>
                             <span className="font-bold text-indigo-700">{results.all.retefuenteBreakdown.baseUVT.toFixed(2)} UVT</span>
                           </div>
+                          <p className="text-[8px] text-slate-400 italic">
+                            {rates.payroll.useManualRetefuente
+                              ? `Modo manual (${rates.payroll.manualRetefuentePct}% sobre bruto)`
+                              : results.all.retefuenteBreakdown.baseUVT <= 95
+                                ? 'Por debajo de 95 UVT no genera retención ($0).'
+                                : 'Aplica tarifa marginal Art. 383 sobre exceso de 95 UVT, redondeada a miles.'}
+                          </p>
                         </div>
                       </motion.div>
                     )}
@@ -6471,19 +6533,27 @@ function MainApp() {
                           </div>
                           <div className="grid grid-cols-1 divide-y divide-slate-100">
                              <div className="p-4 flex justify-between items-center hover:bg-rose-50/30 transition-colors">
-                                <span className="text-[10px] font-black text-rose-500 uppercase">Salud / Pensión</span>
-                                <span className="text-xs font-bold text-rose-700">-{formatCurrency(results.all.taxBreakdown.health + results.all.taxBreakdown.pension)}</span>
+                                <span className="text-[10px] font-black text-rose-500 uppercase">Salud (4%)</span>
+                                <span className="text-xs font-bold text-rose-700">-{formatCurrency(results.all.taxBreakdown.health)}</span>
                              </div>
                              <div className="p-4 flex justify-between items-center hover:bg-rose-50/30 transition-colors">
-                                <span className="text-[10px] font-black text-rose-500 uppercase">Otras Deduc.</span>
-                                <span className="text-xs font-bold text-rose-700">-{formatCurrency(results.all.additionalDeductions)}</span>
+                                <span className="text-[10px] font-black text-rose-500 uppercase">Pensión (4%)</span>
+                                <span className="text-xs font-bold text-rose-700">-{formatCurrency(results.all.taxBreakdown.pension)}</span>
                              </div>
                              {results.all.taxBreakdown.fsp > 0 && (
                                <div className="p-4 flex justify-between items-center hover:bg-rose-50/30 transition-colors">
-                                  <span className="text-[10px] font-black text-rose-500 uppercase">Auditoria FSP</span>
+                                  <span className="text-[10px] font-black text-rose-500 uppercase">Fondo Solidaridad</span>
                                   <span className="text-xs font-bold text-rose-700">-{formatCurrency(results.all.taxBreakdown.fsp)}</span>
                                </div>
                              )}
+                             <div className="p-4 flex justify-between items-center hover:bg-rose-50/30 transition-colors">
+                                <span className="text-[10px] font-black text-rose-600 uppercase">Retención en la Fuente</span>
+                                <span className="text-xs font-bold text-rose-800">-{formatCurrency(results.all.taxBreakdown.retefuente)}</span>
+                             </div>
+                             <div className="p-4 flex justify-between items-center hover:bg-rose-50/30 transition-colors">
+                                <span className="text-[10px] font-black text-rose-500 uppercase">Descuentos Fijos / Otras</span>
+                                <span className="text-xs font-bold text-rose-700">-{formatCurrency(results.all.additionalDeductions)}</span>
+                             </div>
                           </div>
                         </div>
                       </div>
@@ -6583,6 +6653,19 @@ function MainApp() {
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                 {(() => {
                   const currentPeriodObj = periods.find(p => p.id === selectedPeriodId);
+                  const refEndDate = currentPeriodObj?.endDate || new Date().toISOString().split('T')[0];
+                  const refPrimaYear = Number(refEndDate.slice(0, 4));
+                  const refPrimaMonth = Number(refEndDate.slice(5, 7));
+                  const isFirstPrimaSemester = refPrimaMonth <= 6;
+                  const primaResetDate = rates.payroll.primaLastResetDate;
+                  const isPeriodInCurrentPrimaSemester = (p: BillingPeriod) => {
+                    if (primaResetDate && (p.endDate || '') < primaResetDate) return false;
+                    const pYear = Number((p.endDate || '').slice(0, 4));
+                    const pMonth = Number((p.endDate || '').slice(5, 7));
+                    if (!pYear || !pMonth) return false;
+                    return pYear === refPrimaYear && (isFirstPrimaSemester ? pMonth <= 6 : pMonth >= 7);
+                  };
+
                   const relevantPeriods = periods.filter(p => {
                     if (!currentPeriodObj) return true;
                     return p.endDate <= currentPeriodObj.endDate;
@@ -6594,7 +6677,9 @@ function MainApp() {
                     const pTotalGross = isCurrent ? results.all.totalPatrimonial : (p.totalGrossWithBenefits || 0);
                     const pDeductions = isCurrent ? results.all.totalDeductions : (p.totalDeductions || 0);
                     const pNet = isCurrent ? results.all.net : (p.net || 0);
-                    const pPrima = isCurrent ? results.all.primaProporcional : (p.primaProporcional || 0);
+                    const pPrima = isPeriodInCurrentPrimaSemester(p)
+                      ? (isCurrent ? results.all.primaProporcional : pGross / 12)
+                      : 0;
                     const pCesantias = isCurrent ? results.all.cesantiasProporcional : (p.cesantiasProporcional || 0);
                     const pIntereses = isCurrent ? results.all.interesesCesantias : (p.interesesCesantias || 0);
                     const pVacaciones = isCurrent ? results.all.vacacionesProporcional : (p.vacacionesProporcional || 0);
@@ -6653,7 +6738,9 @@ function MainApp() {
                              <div className="px-6 py-4 flex justify-between items-center hover:bg-emerald-50/30 transition-colors">
                                 <div className="flex flex-col">
                                    <span className="text-[10px] font-black text-emerald-600 uppercase tracking-tighter">Prima de Servicios</span>
-                                   <span className="text-[7px] text-slate-400 font-bold">PAGOS JUN / DIC</span>
+                                   <span className="text-[7px] text-slate-400 font-bold uppercase">
+                                     {isFirstPrimaSemester ? `SEMESTRE ENE-JUN ${refPrimaYear}` : `SEMESTRE JUL-DIC ${refPrimaYear}`}
+                                   </span>
                                 </div>
                                 <span className="text-base font-black text-emerald-700">{formatCurrency(accumulated.prima)}</span>
                              </div>
@@ -6722,8 +6809,9 @@ function MainApp() {
                                 <tbody className="divide-y divide-slate-100 font-mono text-[10px] bg-white">
                                   {periods.sort((a, b) => b.startDate.localeCompare(a.startDate)).map(p => {
                                     const isCurrent = p.id === selectedPeriodId;
+                                    const inCurrentPrimaSemester = isPeriodInCurrentPrimaSemester(p);
                                     const pGross = isCurrent ? results.all.gross : (p.totalGross || 0);
-                                    const pPrima = isCurrent ? results.all.primaProporcional : (p.primaProporcional || 0);
+                                    const pPrima = isCurrent ? results.all.primaProporcional : (pGross / 12);
                                     const pCesantias = isCurrent ? results.all.cesantiasProporcional : (p.cesantiasProporcional || 0);
                                     const pIntereses = isCurrent ? results.all.interesesCesantias : (p.interesesCesantias || 0);
                                     const pVacaciones = isCurrent ? results.all.vacacionesProporcional : (p.vacacionesProporcional || 0);
@@ -6751,7 +6839,10 @@ function MainApp() {
                                         <td className="p-3 text-right text-slate-600 font-bold">{formatCurrency(pGross)}</td>
                                         <td className="p-3 text-right text-rose-500">-{formatCurrency(pDeductions)}</td>
                                         <td className="p-3 text-right font-black text-indigo-700 bg-indigo-50/30">{formatCurrency(pNetCash)}</td>
-                                        <td className="p-3 text-right text-emerald-600 font-bold">+{formatCurrency(pPrima)}</td>
+                                        <td className={`p-3 text-right font-bold ${inCurrentPrimaSemester ? 'text-emerald-600' : 'text-slate-400'}`}>
+                                          +{formatCurrency(pPrima)}
+                                          {!inCurrentPrimaSemester && <span className="block text-[7px] uppercase text-slate-300">Sem. ant.</span>}
+                                        </td>
                                         <td className="p-3 text-right text-amber-600 font-bold">+{formatCurrency(pCesantias)}</td>
                                         <td className="p-3 text-right text-rose-500 font-bold">+{formatCurrency(pIntereses)}</td>
                                         <td className="p-3 text-right text-violet-600 font-bold">+{formatCurrency(pVacaciones)}</td>
@@ -7227,7 +7318,7 @@ function MainApp() {
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-                <p className="text-sm text-slate-600 leading-relaxed">
+                <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
                   {showHelp.content}
                 </p>
                 <button 
